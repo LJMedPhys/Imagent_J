@@ -123,7 +123,7 @@ The image comes in three variants, and the start script picks the one that fits 
 
 The host needs no CUDA installation: every image carries its own CUDA runtime. Only the driver version and the GPU generation have to fit, which is what the script checks. `--variant cpu|cu126|cu128` overrides the choice.
 
-By default the script uses a local image `agenticj:<version>-<variant>` and builds it from `Dockerfile.uv` when it is missing. To pull a published image instead, name the repository: `IMAGENTJ_REPO=<namespace>/agenticj ./start.sh`.
+By default the script pulls the published image `mmvlab/agentic_j:<version>-<variant>` from Docker Hub when it is not on the machine yet. To build it yourself from `Dockerfile.uv` instead (for development, or for a version that is not published), give a local image name: `IMAGENTJ_REPO=agenticj ./start.sh`.
 
 Without the script, the same image is selected by hand:
 

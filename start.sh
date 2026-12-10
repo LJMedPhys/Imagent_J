@@ -16,9 +16,10 @@
 # generation (the PyTorch build of the image must contain code for it).
 #
 # Environment:
-#   IMAGENTJ_REPO     image repository. Default "agenticj": a local image, built
-#                     from Dockerfile.uv when missing. A registry name such as
-#                     "<namespace>/agenticj" is pulled instead of built.
+#   IMAGENTJ_REPO     image repository. Default "mmvlab/agentic_j": the published
+#                     image, pulled from Docker Hub when missing. A name
+#                     without "/" such as "agenticj" means a local image, built
+#                     from Dockerfile.uv when missing (for development).
 #   IMAGENTJ_VERSION  image version. Default: the version in pyproject.toml.
 #   IMAGENTJ_VARIANT  same as --variant.
 set -euo pipefail
@@ -120,7 +121,7 @@ case "$(uname -m)" in
         On Apple Silicon or another arm64 machine build the conda image instead:  docker compose up --build" ;;
 esac
 
-REPO="${IMAGENTJ_REPO:-agenticj}"
+REPO="${IMAGENTJ_REPO:-mmvlab/agentic_j}"
 VERSION="${IMAGENTJ_VERSION:-$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' pyproject.toml | head -n 1)}"
 [ -n "$VERSION" ] || die "no version found in pyproject.toml. Set IMAGENTJ_VERSION."
 export IMAGENTJ_IMAGE="$REPO:$VERSION-$VARIANT" IMAGENTJ_DOCKERFILE=Dockerfile.uv
@@ -141,7 +142,9 @@ $DRY_RUN && exit 0
 if [ "$1" = up ]; then
     if $UPDATE || ! docker image inspect "$IMAGENTJ_IMAGE" >/dev/null 2>&1; then
         case "$REPO" in
-            */*) say "pulling $IMAGENTJ_IMAGE"; docker pull "$IMAGENTJ_IMAGE" ;;
+            */*) say "pulling $IMAGENTJ_IMAGE"
+                 docker pull "$IMAGENTJ_IMAGE" || die "could not pull $IMAGENTJ_IMAGE.
+        If version $VERSION is not published yet, build it here instead:  IMAGENTJ_REPO=agenticj ./start.sh" ;;
             *)   say "building $IMAGENTJ_IMAGE from Dockerfile.uv (takes a while the first time)"
                  docker compose "${FILES[@]}" build ;;
         esac

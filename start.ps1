@@ -119,7 +119,7 @@ if (@('AMD64', 'x86_64', 'amd64') -notcontains $arch) {
 }
 
 $repo = $env:IMAGENTJ_REPO
-if (-not $repo) { $repo = 'agenticj' }
+if (-not $repo) { $repo = 'mmvlab/agentic_j' }
 $version = $env:IMAGENTJ_VERSION
 if (-not $version) {
     $hit = Select-String -LiteralPath 'pyproject.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -149,11 +149,14 @@ if ($ComposeArgs[0] -eq 'up') {
         if ($repo.Contains('/')) {
             Say "pulling $image"
             & docker pull $image
+            if ($LASTEXITCODE -ne 0) {
+                Die "could not pull $image. If version $version is not published yet, build it here instead: set IMAGENTJ_REPO=agenticj and run the script again."
+            }
         } else {
             Say "building $image from Dockerfile.uv (takes a while the first time)"
             & docker compose @files build
         }
-        if ($LASTEXITCODE -ne 0) { Die "could not get $image" }
+        if ($LASTEXITCODE -ne 0) { Die "could not build $image" }
     }
     & docker compose @files @ComposeArgs --no-build
     $code = $LASTEXITCODE
