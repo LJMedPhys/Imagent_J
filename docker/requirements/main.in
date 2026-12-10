@@ -1,6 +1,6 @@
 # Main app env (Python 3.13) — the agent, the GUI, pyimagej, and the default
 # python_data_analyst env (`# imagentj-env: main`). Top-level deps only;
-# compile.sh pins the full tree into main.txt, which Dockerfile.slim installs.
+# compile.sh pins the full tree into main.txt, which Dockerfile.uv installs.
 # Versions follow constraints/local_imagent_J.txt (the tested upstream image)
 # wherever that file has a pin.
 

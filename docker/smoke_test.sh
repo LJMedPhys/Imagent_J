@@ -3,8 +3,8 @@
 # image promises actually load its baked weights and run an inference?
 #
 #   docker/smoke_test.sh <image> [docker run args...]
-#   docker/smoke_test.sh agenticj:slim-cpu
-#   docker/smoke_test.sh agenticj:slim-gpu --device nvidia.com/gpu=0
+#   docker/smoke_test.sh agenticj:0.4.0-cpu
+#   docker/smoke_test.sh agenticj:0.4.0-cu128 --device nvidia.com/gpu=0
 #
 # The container starts through the image's own entrypoint (Xvfb, home-directory
 # seeding) and runs with --network none: anything that would download a model

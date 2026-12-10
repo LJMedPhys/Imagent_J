@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 # =============================================================================
-# Agentic-J image — slim build, with the deep-learning stacks kept.
+# Agentic-J image built with uv instead of conda: a third of the size, with the
+# deep-learning stacks kept.
 #
-#   docker build -f Dockerfile.slim --target cpu -t agenticj:slim-cpu .
-#   docker build -f Dockerfile.slim --target cpu --build-arg USE_GPU=true -t agenticj:slim-gpu .
-#   IMAGENTJ_DOCKERFILE=Dockerfile.slim docker compose up --build
+#   docker build -f Dockerfile.uv --target cpu -t agenticj:0.4.0-cpu .
+#   docker build -f Dockerfile.uv --target cpu --build-arg USE_GPU=true -t agenticj:0.4.0-cu128 .
+#   IMAGENTJ_DOCKERFILE=Dockerfile.uv docker compose up --build
 #
 # GPU builds take CUDA_TAG like the conda image (default cu126). RTX 50xx and
 # B200/B300 cards (Blackwell, sm_100+) need --build-arg CUDA_TAG=cu128: the

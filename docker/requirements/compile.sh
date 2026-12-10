@@ -1,16 +1,16 @@
 #!/bin/bash
-# Re-pin the lock files Dockerfile.slim installs. Run after editing a *.in file:
+# Re-pin the lock files Dockerfile.uv installs. Run after editing a *.in file:
 #     docker/requirements/compile.sh            # re-resolve, keeping the upstream pins
 #     docker/requirements/compile.sh --upgrade  # also move unpinned packages to latest
 # Needs uv, or docker (then uv runs in its official image).
 #
 # Each lock is resolved under the matching constraints/<env>.txt — the frozen
-# package set of the tested upstream (conda) image — so the slim image carries
+# package set of the tested upstream (conda) image — so the uv image carries
 # the same versions wherever both install a package.
 #
 # The locks are resolved for x86-64 Linux, the platform the image is built and
 # tested on. An arm64 build installs the same *.in files with the lock as a
-# constraint file instead (see Dockerfile.slim), so it gets the same versions
+# constraint file instead (see Dockerfile.uv), so it gets the same versions
 # plus whatever arm64 alone needs.
 #
 # torch / torchvision and their CUDA runtime wheels are stripped from the
@@ -24,7 +24,7 @@ if command -v uv >/dev/null 2>&1; then
     UV=(uv)
 else
     UV=(docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e UV_CACHE_DIR=/tmp/uv-cache
-        -v "$ROOT":"$ROOT" -w "$PWD" ghcr.io/astral-sh/uv:0.11-trixie uv)   # non-slim: has git
+        -v "$ROOT":"$ROOT" -w "$PWD" ghcr.io/astral-sh/uv:0.11-trixie uv)   # not the -slim tag: needs git
 fi
 
 # compile <env> <python> <upstream pin file> "<pins to ignore>" [uv args...]

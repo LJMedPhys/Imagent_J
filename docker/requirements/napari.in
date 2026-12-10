@@ -13,7 +13,7 @@
 # They agree on every shared pin (numpy 2.4, napari 0.10, pydantic 2.14), so one
 # env holds all of them and torch is installed once.
 #
-# torch / torchvision are NOT locked here: Dockerfile.slim installs them first
+# torch / torchvision are NOT locked here: Dockerfile.uv installs them first
 # from the PyTorch index (CPU or CUDA build), and compile.sh strips them and
 # their CUDA runtime wheels from napari.txt. Everything else is pinned.
 # Versions follow constraints/napari-mcp.txt (the tested upstream image).

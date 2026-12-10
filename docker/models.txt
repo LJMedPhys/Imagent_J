@@ -1,4 +1,4 @@
-# Model weights baked into the slim image (Dockerfile.slim, stage `models`),
+# Model weights baked into the uv image (Dockerfile.uv, stage `models`),
 # read by docker/fetch_models.sh. One file per line:
 #
 #   <path under /opt/models>  <sha256>  <url>  [<fallback zip url>]

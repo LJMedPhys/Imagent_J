@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Write the container snapshot of the slim image (Dockerfile.slim, final stage).
+"""Write the container snapshot of the uv image (Dockerfile.uv, final stage).
 
     make_snapshot.py <conda image snapshot> <output>
 
 The agent's check_environment tool answers "is X installed, which version, in
 which env" from data/environment/container_snapshot.md. That file describes the
 conda image and is bind-mounted from the host, the same for every image. The
-slim image differs — no conda, four envs under six names, other Python versions,
+uv image differs — no conda, four envs under six names, other Python versions,
 no docling — so it ships its own snapshot and names it in
 IMAGENTJ_CONTAINER_SNAPSHOT.
 
@@ -127,7 +127,7 @@ def main(src: str, dst: str) -> None:
     ms_models = sorted(p.name for p in (MODELS / "micro_sam").iterdir() if not p.name.endswith("_decoder"))
     jars = jar_versions()
 
-    out = [f"# Container Snapshot — slim image (Dockerfile.slim), generated at build {today}", ""]
+    out = [f"# Container Snapshot — uv image (Dockerfile.uv), generated at build {today}", ""]
     for heading, body in split_sections(Path(src).read_text(encoding="utf-8")):
         title = heading[3:].strip()
         if not heading:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build one uv virtualenv of the slim image (Dockerfile.slim, stages env-*).
+# Build one uv virtualenv of the uv image (Dockerfile.uv, stages env-*).
 #   install_env.sh <env name> <lock name> <python version> [torch]
 #
 # Installs docker/requirements/<lock>.txt into /opt/uv/envs/<env>. With `torch`,

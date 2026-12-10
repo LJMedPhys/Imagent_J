@@ -99,16 +99,40 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec imagentj \
   /opt/conda/envs/cellpose/bin/python -c "import torch; print(torch.cuda.is_available())"   # -> True
 ```
 
-## Slim image (optional)
+## The uv image and the start script (optional)
 
-[`Dockerfile.slim`](Dockerfile.slim) builds the same application at roughly a third of the size: about 12 GB instead of 34 GB for the CPU image, and about 21 GB instead of 58 GB for the GPU image. It uses the same compose files, entrypoint, skills and source tree, so switching is one variable:
+[`Dockerfile.uv`](Dockerfile.uv) builds the same application with uv instead of conda, at roughly a third of the size: about 12 GB instead of 34 GB for the CPU image, and about 21 GB instead of 58 GB for the GPU image. It uses the same compose files, entrypoint, skills and source tree.
+
+The image comes in three variants, and the start script picks the one that fits the machine:
+
+| Variant | Chosen when |
+|---------|-------------|
+| `cpu` | no NVIDIA GPU, or Docker cannot pass one to a container (CDI not enabled, see "GPU support" above) |
+| `cu128` | NVIDIA driver 570 or newer and GPUs from RTX 20xx / T4 up to RTX 50xx / B300 |
+| `cu126` | NVIDIA driver 560 or newer and GPUs from GTX 9xx up to RTX 40xx / H100 |
+
+```bash
+./start.sh              # Linux, WSL2, Intel Mac: detect, get the image, start
+./start.sh --dry-run    # only show which variant would be used, and why
+./start.sh down         # any other docker compose command
+```
+
+```powershell
+.\start.ps1             # Windows; same options as -DryRun, -Variant, -Update
+```
+
+The host needs no CUDA installation: every image carries its own CUDA runtime. Only the driver version and the GPU generation have to fit, which is what the script checks. `--variant cpu|cu126|cu128` overrides the choice.
+
+By default the script uses a local image `agenticj:<version>-<variant>` and builds it from `Dockerfile.uv` when it is missing. To pull a published image instead, name the repository: `IMAGENTJ_REPO=<namespace>/agenticj ./start.sh`.
+
+Without the script, the same image is selected by hand:
 
 ```bash
 # CPU
-IMAGENTJ_DOCKERFILE=Dockerfile.slim IMAGENTJ_IMAGE=agenticj:slim-cpu docker compose up --build
+IMAGENTJ_DOCKERFILE=Dockerfile.uv IMAGENTJ_IMAGE=agenticj:0.4.0-cpu docker compose up --build
 
-# GPU (RTX 50xx / B200 / B300 need CUDA_TAG=cu128; see "GPU support" above)
-IMAGENTJ_DOCKERFILE=Dockerfile.slim IMAGENTJ_IMAGE=agenticj:slim-gpu CUDA_TAG=cu128 \
+# GPU
+IMAGENTJ_DOCKERFILE=Dockerfile.uv IMAGENTJ_IMAGE=agenticj:0.4.0-cu128 CUDA_TAG=cu128 \
   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
 ```
 
@@ -133,8 +157,8 @@ What differs from the conda image:
 Check a built image (runs without network access; exit code is the number of failed checks):
 
 ```bash
-docker/smoke_test.sh agenticj:slim-cpu
-docker/smoke_test.sh agenticj:slim-gpu --device nvidia.com/gpu=0
+docker/smoke_test.sh agenticj:0.4.0-cpu
+docker/smoke_test.sh agenticj:0.4.0-cu128 --device nvidia.com/gpu=0
 ```
 
 ## Documentation

@@ -36,7 +36,7 @@ _HOST_SNAPSHOT = (
 def _resolve_snapshot_path() -> Optional[Path]:
     # An image whose contents differ from the snapshot kept in data/ (which
     # docker-compose bind-mounts from the host, the same file for every image)
-    # ships its own and names it here — the slim image does (Dockerfile.slim).
+    # ships its own and names it here — the uv image does (Dockerfile.uv).
     override = os.environ.get("IMAGENTJ_CONTAINER_SNAPSHOT", "").strip()
     if override and Path(override).exists():
         return Path(override)

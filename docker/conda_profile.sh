@@ -1,4 +1,4 @@
-# Installed as /opt/conda/etc/profile.d/conda.sh in the slim image (Dockerfile.slim).
+# Installed as /opt/conda/etc/profile.d/conda.sh in the uv image (Dockerfile.uv).
 #
 # src/imagentj/imagej_context.py points BASH_ENV here when the file exists, so a
 # plain `bash -c "conda activate <env> && python -m cellpose ..."` — what the BIOP

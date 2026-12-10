@@ -1,5 +1,5 @@
 #!/bin/bash
-# `conda` for the slim image (Dockerfile.slim), which has no conda.
+# `conda` for the uv image (Dockerfile.uv), which has no conda.
 #
 # The Python envs are uv virtualenvs under /opt/uv/envs/<name>. They are also
 # reachable at the paths the conda image uses — /opt/conda/envs is a symlink to
