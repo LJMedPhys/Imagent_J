@@ -10,6 +10,8 @@ __pycache__/
 .ruff_cache/
 .venv/
 data/
+# ... except the environment snapshot, which Dockerfile.slim reads (docker/make_snapshot.py)
+!data/environment/container_snapshot.md
 qdrant_data/
 src/config/keys.py
 .env

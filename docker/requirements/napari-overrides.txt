@@ -1,0 +1,7 @@
+# uv overrides for napari.in (uv pip compile/install --override). See napari.in.
+# micro_sam 1.8.2's PyPI metadata pins `napari<0.7`; the tested upstream image
+# runs it on napari 0.10.0.
+napari==0.10.0
+# ... and asks for PyQt5. The viewer is PyQt6; two Qt bindings in one env make
+# qtpy pick PyQt5. An impossible marker removes the requirement.
+pyqt5 ; python_version < "0"

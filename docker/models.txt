@@ -1,0 +1,52 @@
+# Model weights baked into the slim image (Dockerfile.slim, stage `models`),
+# read by docker/fetch_models.sh. One file per line:
+#
+#   <path under /opt/models>  <sha256>  <url>  [<fallback zip url>]
+#
+# Each file is fetched from <url> and checked against <sha256>. If that fails —
+# host down, file changed — it is taken from the fallback zip instead (member
+# `models/<file name>`), and checked the same way. A file that passes neither
+# fails the build: nothing unverified is baked in, and nothing is left to be
+# downloaded on first use (for micro_sam that download would run inside
+# napari's Qt thread and freeze the viewer).
+#
+# Add or remove lines to change what ships. To add a model, download it once and
+# record `sha256sum <file>`.
+#
+# The fallback zips are the bundles the conda image (Dockerfile) installs whole.
+
+# ── Cellpose 3 (env `cellpose`) ─────────────────────────────────────────────
+# Every model Cellpose 3 offers by name except the two transformer nets (369 MB
+# each) and the legacy aliases (CP, CPx, TN1-3, LC1-4, the *torch_1..3 ensemble
+# members Cellpose 3 no longer averages). Those download on first use.
+cellpose/cyto3  2dc3087a8abd7da46d1ab0ddd5824639933cc3ff63b382af3fa1939a392db93c  https://www.cellpose.org/models/cyto3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/size_cyto3.npy  87f91feb48019b4dfb0400e7bbb89aca5873368686815aa7b4431c0faee97fc5  https://www.cellpose.org/models/size_cyto3.npy  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/nucleitorch_0  89ca45e4a45048d5010d29621466b1274b91b3dcb9714dce9f9e90a9a8671303  https://www.cellpose.org/models/nucleitorch_0  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/size_nucleitorch_0.npy  a79107c9f284b569dd65f3a7363014d613a3403241c062822f07b6f026b4d3ef  https://www.cellpose.org/models/size_nucleitorch_0.npy  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/cyto2torch_0  0c2ff54f8cf38aeccceb119b72ae82285bbda2efb15cc493dde43de917d95d81  https://www.cellpose.org/models/cyto2torch_0  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/size_cyto2torch_0.npy  c69a3688d61a93eb8da1592ff6f501d89a441b33668b1992170bd119557e0974  https://www.cellpose.org/models/size_cyto2torch_0.npy  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/cytotorch_0  6a852487b98a3ad91e4e86c969cac520aaac13c609288aad8bd01d4cf76370c6  https://www.cellpose.org/models/cytotorch_0  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/size_cytotorch_0.npy  87bcf523c13d72e61a99358babe531f67b3f0eca466eb4b6616d1430caeeebee  https://www.cellpose.org/models/size_cytotorch_0.npy  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/cyto2_cp3  966a3d7fb1f95be7ec2a626e7326083e6622a93f99c3f7bc7e6467f36f44575f  https://www.cellpose.org/models/cyto2_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/tissuenet_cp3  c6b859ca19404a7a54e2edbdd55d751e7c676c4df234b99a06a7a8f63a0f7caf  https://www.cellpose.org/models/tissuenet_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/livecell_cp3  688c2636c1a9cdcc38fcc0f90da20baad1b34cacf7c16aec9c267bc98453173a  https://www.cellpose.org/models/livecell_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/yeast_PhC_cp3  b3e211a1947fd47f964f0faa3bfaaae00f89698d1a2cbb3e527d71732dcca102  https://www.cellpose.org/models/yeast_PhC_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/yeast_BF_cp3  c10430fbde35fedac50897b8a849f2f971eb2899db027fed1f56b6a6b1b7f677  https://www.cellpose.org/models/yeast_BF_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/bact_phase_cp3  668f97ca48c12190aa7352c765c40413dca821d6d41ef689bae59ea40a47f6da  https://www.cellpose.org/models/bact_phase_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/bact_fluor_cp3  6f212768711aa8f4c9d528f4529a0aa87c662d7b8eb525fe4cbe15e36207c4d7  https://www.cellpose.org/models/bact_fluor_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+cellpose/deepbacs_cp3  c3b9eee34081d4be326a6ba08408636c3f49c53f16bfa7e746959c0767a49209  https://www.cellpose.org/models/deepbacs_cp3  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+
+# ── Cellpose-SAM (env `cellpose4`) ──────────────────────────────────────────
+cellpose/cpsam  e1440429eb384f95afe32bcba6510f90d518eaedc917ede549bed6804004abe2  https://huggingface.co/mouseland/cellpose-sam/resolve/main/cpsam  https://owncloud.ut.ee/owncloud/s/HyXebMNEPd7niMa/download
+
+# ── micro_sam 1.8.2 (env `napari-mcp`) ──────────────────────────────────────
+# Each encoder with its AIS decoder: without the decoder micro_sam silently
+# falls back to the far slower "amg" mode. vit_t_* is the fast CPU tier,
+# vit_b_lm the GPU default. The build also checks these against micro_sam's own
+# xxh128 registry (patch_micro_sam/verify_micro_sam_models.py).
+micro_sam/vit_t_lm  32b92ab64959088878a1cc3e52b9b64aaa0ba4b24c98e9959746d7390bec7b7a  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/faithful-chicken/1.1/files/vit_t.pt  https://owncloud.ut.ee/owncloud/s/B9K3iSDfK7gyTLD/download
+micro_sam/vit_t_lm_decoder  95279735430ceb97026d5fdd127cf889205f784b0dd9927fe337fb342817ede6  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/faithful-chicken/1.1/files/vit_t_decoder.pt  https://owncloud.ut.ee/owncloud/s/B9K3iSDfK7gyTLD/download
+micro_sam/vit_t_em_organelles  3bc964e07d284cbd88d2c2c92b39d3565376f6fe1cac635474978000d2c57258  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/greedy-whale/1/files/vit_t.pt  https://owncloud.ut.ee/owncloud/s/B9K3iSDfK7gyTLD/download
+micro_sam/vit_t_em_organelles_decoder  4370fd14f60d5186d1b594de99a2dbe2e8e060800e64bb80f3a7ca5b293da174  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/greedy-whale/1/files/vit_t_decoder.pt  https://owncloud.ut.ee/owncloud/s/B9K3iSDfK7gyTLD/download
+micro_sam/vit_b_lm  ffe862fa5b58d78375506041faf0eb3927ced5b5391e8be383e6d7ac07aed924  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/diplomatic-bug/1.2/files/vit_b.pt  https://owncloud.ut.ee/owncloud/s/Zrr3HYAx75sbJQY/download
+micro_sam/vit_b_lm_decoder  3a1566aada52e24299286527ec60c966d213db86ee656c67439c71c1b4182c26  https://uk1s3.embassy.ebi.ac.uk/public-datasets/bioimage.io/diplomatic-bug/1.2/files/vit_b_decoder.pt  https://owncloud.ut.ee/owncloud/s/Zrr3HYAx75sbJQY/download

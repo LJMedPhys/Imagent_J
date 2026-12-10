@@ -1,0 +1,6 @@
+# uv overrides for cellpose.in (uv pip compile/install --override).
+# omnipose pins aicsimageio 4.14, which caps tifffile <2023.3.15 — a version that
+# calls ndarray.newbyteorder() (removed in NumPy 2) on the big-endian TIFFs
+# ImageJ writes. aicsimageio is not on the cellpose read path; upstream forces
+# the same tifffile with a second pip call.
+tifffile==2025.5.10

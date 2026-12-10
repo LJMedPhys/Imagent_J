@@ -1,0 +1,63 @@
+# napari-mcp env (Python 3.12) — the one PyTorch "deep-learning" env besides
+# Cellpose 3. It carries, in a single venv:
+#
+#   * the in-container napari viewer the supervisor drives over MCP (stdio);
+#   * micro_sam ("Segment Anything for Microscopy"), registered as a napari
+#     plugin AND importable by python_data_analyst (`# imagentj-env: napari-mcp`);
+#   * Cellpose 4 / Cellpose-SAM (cpsam) — reached under the env name `cellpose4`
+#     (/opt/uv/envs/cellpose4 is a symlink to this env);
+#   * the headless BrainGlobe subset — reached under the env name `brainglobe`
+#     (symlink as well).
+#
+# Upstream keeps these in three conda envs, each with its own torch / napari.
+# They agree on every shared pin (numpy 2.4, napari 0.10, pydantic 2.14), so one
+# env holds all of them and torch is installed once.
+#
+# torch / torchvision are NOT locked here: Dockerfile.slim installs them first
+# from the PyTorch index (CPU or CUDA build), and compile.sh strips them and
+# their CUDA runtime wheels from napari.txt. Everything else is pinned.
+# Versions follow constraints/napari-mcp.txt (the tested upstream image).
+
+# ── napari viewer + MCP server ──────────────────────────────────────────────
+# napari pinned to the version patch_napari_mcp/ and micro_sam were validated
+# against upstream.
+napari[pyqt6]==0.10.0
+# Named outright as well: the napari override in napari-overrides.txt replaces
+# every napari requirement, this file's included, and so drops the [pyqt6] extra.
+PyQt6==6.12.1
+napari-mcp==0.1.0
+fastmcp>=2.10.3,<3
+
+# ── micro_sam ───────────────────────────────────────────────────────────────
+# PINNED: 2.0 removed micro_sam.sam_annotator.training_ui, and the baked
+# checkpoints are verified against 1.8.2's registry. Installed from PyPI — no
+# conda — so there is exactly one numpy in the env (the conda+pip mix is what
+# broke the upstream build in MMV-Lab/Agentic-J#9). Its PyPI metadata still asks
+# for `napari<0.7` and PyQt5; napari-overrides.txt lifts both (upstream runs the same
+# 1.8.2 on napari 0.10 + PyQt6).
+micro_sam==1.8.2
+# Only needed for the tiny `vit_t*` backbones (fastest on CPU).
+mobile_sam @ git+https://github.com/ChaoningZhang/MobileSAM.git@f706ad9c4eb7f219c00d9050e46328518ffb65d2
+
+# ── Cellpose 4 / Cellpose-SAM ───────────────────────────────────────────────
+# Plain `cellpose`, not `cellpose[gui]`: the extra only adds Cellpose's own
+# annotation window, which this container never opens.
+cellpose==4.1.1
+segment-anything==1.0
+
+# ── BrainGlobe, headless subset ─────────────────────────────────────────────
+# Atlas access + whole-brain registration; no cellfinder, no 3D viewer (the
+# full meta-package adds vtk + keras).
+brainglobe-atlasapi==3.1.0
+brainglobe-space==1.0.4
+brainglobe-utils==0.11.3
+brainreg==1.0.17
+
+# ── what a python_data_analyst script expects in a non-main env ─────────────
+pandas
+matplotlib
+scikit-image
+# imported by the python_data_analyst harness preamble that wraps every script
+langchain-core
+langgraph-checkpoint-sqlite
+pydantic

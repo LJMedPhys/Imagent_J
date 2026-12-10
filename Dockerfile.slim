@@ -1,0 +1,548 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# Agentic-J image — slim build, with the deep-learning stacks kept.
+#
+#   docker build -f Dockerfile.slim --target cpu -t agenticj:slim-cpu .
+#   docker build -f Dockerfile.slim --target cpu --build-arg USE_GPU=true -t agenticj:slim-gpu .
+#   IMAGENTJ_DOCKERFILE=Dockerfile.slim docker compose up --build
+#
+# GPU builds take CUDA_TAG like the conda image (default cu126). RTX 50xx and
+# B200/B300 cards (Blackwell, sm_100+) need --build-arg CUDA_TAG=cu128: the
+# cu126 PyTorch wheels stop at sm_90 and fail there with "no kernel image is
+# available". docker/smoke_test.sh <image> --device nvidia.com/gpu=0 checks it.
+#
+# Same capabilities as the conda image (Dockerfile) except docling: Fiji with
+# the StarDist / CSBDeep / DeepImageJ / TrackMate plugins, micro_sam, Cellpose 3
+# + Omnipose, Cellpose-SAM, StarDist + CSBDeep (TensorFlow), BrainGlobe, napari.
+# It is a drop-in: the same docker-compose files, entrypoint, micromamba shim,
+# skills and src/ run on both images (see "conda compatibility" below).
+#
+# What keeps it small:
+#   * No conda. Python comes from uv and every env is a uv venv installed from a
+#     pinned lock file (docker/requirements/*.txt).
+#   * Four envs instead of six. micro_sam, Cellpose-SAM and BrainGlobe agree on
+#     every shared pin, so they live in ONE env (napari-mcp) instead of three
+#     that each carry their own PyTorch and napari.
+#   * One PyTorch on disk. The napari-mcp and cellpose envs use the same Python
+#     and the same torch wheels; identical files across the envs are hardlinked
+#     when the envs are assembled, so the second env costs almost nothing.
+#   * Multi-stage: Fiji, each Python env, the model weights, noVNC and the app
+#     source are built in their own stage and only the finished trees reach the
+#     final stage — no compilers, git, caches or download archives.
+#   * Java is the JDK that ships inside Fiji (no separate OpenJDK).
+#   * Model weights are stored once (/opt/models) and symlinked into the home
+#     directory, instead of being copied into both /home/imagentj and its seed.
+#   * Only the Cellpose models people name are baked in (docker/models.txt).
+#
+# What keeps it reproducible (the failures reported in MMV-Lab/Agentic-J#9):
+#   * pip and conda never share an env, so there is one numpy per env. Each env
+#     stage asserts it and imports its stack; a broken env fails the build.
+#   * Every Python package is pinned, to the versions of the tested conda image.
+#   * Every model file is pinned by sha256 and has a second source: an
+#     unreachable model host no longer fails the build or defers the download
+#     to first use.
+#
+# Stages: uv → base → fiji / py-base → env-main, env-napari, env-cellpose,
+#         env-stardist / models / novnc / maven / appsrc / seedcache → cpu (final)
+# The stages are independent, so BuildKit builds them in parallel. The final
+# stage is named `cpu` for docker-compose's `target: cpu`; the GPU variant is
+# the same stage built with USE_GPU=true (docker-compose.gpu.yml).
+# =============================================================================
+
+# Qt 6.12 wheels need glibc 2.34+ (2.39 on arm64): trixie, not bookworm.
+ARG DEBIAN_RELEASE=trixie
+ARG UV_VERSION=0.11.33
+
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+# ── base: runtime system packages shared by every stage ──────────────────────
+FROM debian:${DEBIAN_RELEASE}-slim AS base
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # Virtual display & VNC (noVNC itself comes from the novnc stage)
+    xvfb x11vnc fluxbox x11-xserver-utils \
+    # X11 / Qt xcb dependencies (PySide6 GUI, napari's PyQt6)
+    libxcb-xinerama0 libxcb-cursor0 libxcb-keysyms1 libxcb-render-util0 \
+    libxcb-icccm4 libxcb-image0 libxcb-shape0 libxkbcommon-x11-0 \
+    libxcb-randr0 libxcb-xfixes0 libxcb-sync1 libxcb-glx0 \
+    libegl1 libgl1 libglib2.0-0 libfontconfig1 libdbus-1-3 \
+    # Java AWT / Fiji display
+    libxtst6 libxi6 libxrender1 libxt6 libxext6 libx11-6 \
+    # OpenGL — libgl1-mesa-dri provides the llvmpipe software renderer that
+    # napari/vispy need under headless Xvfb (no GPU); paired with
+    # LIBGL_ALWAYS_SOFTWARE=1 below.
+    libopengl0 libglx0 libgl1-mesa-dri \
+    # OpenCL CPU backend (required by CLIJ2 / BioVoxxel 3D Box without a GPU)
+    # pocl-opencl-icd    — POCL software OpenCL device (CPU execution)
+    # ocl-icd-libopencl1 — ICD loader runtime (libOpenCL.so.1)
+    # ocl-icd-opencl-dev — the unversioned libOpenCL.so symlink that JOCL
+    #                      needs for dlopen("libOpenCL.so") to succeed
+    pocl-opencl-icd ocl-icd-libopencl1 ocl-icd-opencl-dev \
+    # OpenMP runtime for the NiftyReg binaries brainreg ships
+    libgomp1 \
+    # Utilities (wget: entrypoint downloads; unzip/ca-certificates: Fiji, models)
+    ca-certificates wget curl unzip procps \
+    # Locale — some Fiji plugins start subprocesses with LC_ALL=en_US.UTF-8
+    locales \
+    # Fonts
+    fonts-dejavu-core fonts-liberation fonts-noto-color-emoji \
+    && sed -i 's/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen && locale-gen \
+    && fc-cache -f \
+    && rm -rf /var/lib/apt/lists/*
+
+# Non-root user (uid/gid 1000), shared by every stage so COPY --chown matches.
+RUN groupadd -g 1000 imagentj \
+    && useradd -u 1000 -g imagentj -m -d /home/imagentj -s /bin/bash imagentj
+
+# ── fiji: Fiji + update-site plugins ─────────────────────────────────────────
+FROM base AS fiji
+ARG TARGETARCH
+RUN set -e; \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        FIJI_ZIP=fiji-latest-linux-arm64-jdk.zip; FIJI_BINARY=fiji-linux-arm64; \
+    else \
+        FIJI_ZIP=fiji-latest-linux64-jdk.zip;     FIJI_BINARY=fiji-linux-x64; \
+    fi; \
+    wget -q "https://downloads.imagej.net/fiji/latest/${FIJI_ZIP}" -O /tmp/fiji.zip \
+    && unzip -q /tmp/fiji.zip -d /opt \
+    && rm /tmp/fiji.zip \
+    && mv /opt/Fiji /opt/Fiji.app \
+    && chmod +x "/opt/Fiji.app/${FIJI_BINARY}" /opt/Fiji.app/fiji
+
+# Update sites — the same list as the conda image.
+# Order matters: TensorFlow → CSBDeep → StarDist (dependency chain).
+# MorphoLibJ (IJPB-plugins) is a dep of TrackMate-MorphoLibJ.
+RUN printf '%s\n' \
+    'IJPB-plugins https://sites.imagej.net/IJPB-plugins/' \
+    'TensorFlow https://sites.imagej.net/TensorFlow/' \
+    'CSBDeep https://sites.imagej.net/CSBDeep/' \
+    'StarDist https://sites.imagej.net/StarDist/' \
+    'DeepImageJ https://sites.imagej.net/DeepImageJ/' \
+    'Neuroanatomy https://sites.imagej.net/Neuroanatomy/' \
+    'TrackMate-StarDist https://sites.imagej.net/TrackMate-StarDist/' \
+    'TrackMate-MorphoLibJ https://sites.imagej.net/TrackMate-MorphoLibJ/' \
+    'TrackMate-Cellpose https://sites.imagej.net/TrackMate-Cellpose/' \
+    'ImageScience https://sites.imagej.net/ImageScience/' \
+    '3D_ImageJ_Suite https://sites.imagej.net/Tboudier/' \
+    'BoneJ https://sites.imagej.net/BoneJ' \
+    'OrientationJ http://sites.imagej.net/BIG-EPFL/' \
+    'BigStitcher http://sites.imagej.net/BigStitcher/' \
+    'clij https://sites.imagej.net/clij/' \
+    'clij2 https://sites.imagej.net/clij2/' \
+    'clijx-assistant https://sites.imagej.net/clijx-assistant/' \
+    'clijx-assistant-extensions https://sites.imagej.net/clijx-assistant-extensions/' \
+    'BioVoxxel http://sites.imagej.net/BioVoxxel/' \
+    'BioVoxxel-3D-Box http://sites.imagej.net/bv3dbox/' \
+    > /tmp/sites.txt \
+    && while read -r name url; do \
+        DISPLAY="" /opt/Fiji.app/fiji --headless --update add-update-site "$name" "$url" || true; \
+    done < /tmp/sites.txt \
+    && rm /tmp/sites.txt \
+    && /opt/Fiji.app/fiji --headless --update update
+
+# `--update update` only STAGES files into update/ — apply them so every plugin
+# is baked in with no runtime network dependency.
+RUN cp -a /opt/Fiji.app/update/plugins/. /opt/Fiji.app/plugins/ 2>/dev/null || true \
+    && cp -a /opt/Fiji.app/update/jars/.    /opt/Fiji.app/jars/    2>/dev/null || true \
+    && cp -a /opt/Fiji.app/update/macros/.  /opt/Fiji.app/macros/  2>/dev/null || true \
+    && cp -a /opt/Fiji.app/update/scripts/. /opt/Fiji.app/scripts/ 2>/dev/null || true \
+    && cp -a /opt/Fiji.app/update/lib/.     /opt/Fiji.app/lib/     2>/dev/null || true \
+    && rm -rf /opt/Fiji.app/update/*
+
+# Patch TrackMate-StarDist 2.0.0 (ClassCastException on TARGET_CHANNEL, see
+# patch_stardist/PatchStarDist.java). The patched jar is also kept in
+# /opt/fiji-patches: the entrypoint re-applies it over a fiji_jars named volume
+# that still holds the unpatched jar from an older image.
+COPY patch_stardist/PatchStarDist.java /tmp/PatchStarDist.java
+RUN set -e \
+    && FIJI=/opt/Fiji.app \
+    && JAVA_BIN=$(find "$FIJI/java" -type f -name 'java' | head -1) \
+    && JAVAC_BIN=$(find "$FIJI/java" -type f -name 'javac' | head -1) \
+    && [ -n "$JAVA_BIN" ] && [ -n "$JAVAC_BIN" ] \
+    && JAVASSIST=$(find "$FIJI" -name 'javassist*.jar' | head -1) \
+    && if [ -z "$JAVASSIST" ]; then \
+         wget -q -O /tmp/javassist.jar \
+             "https://repo1.maven.org/maven2/org/javassist/javassist/3.29.2-GA/javassist-3.29.2-GA.jar"; \
+         JAVASSIST=/tmp/javassist.jar; \
+       fi \
+    && mkdir -p /tmp/patch-classes /opt/fiji-patches \
+    && "$JAVAC_BIN" -cp "$JAVASSIST" /tmp/PatchStarDist.java -d /tmp/patch-classes \
+    && "$JAVA_BIN" -cp "/tmp/patch-classes:$JAVASSIST" PatchStarDist \
+    && rm -rf /tmp/patch-classes /tmp/stardist-patched-classes /tmp/PatchStarDist.java /tmp/javassist.jar \
+    && cp /opt/Fiji.app/jars/TrackMate-StarDist-2.0.0.jar /opt/fiji-patches/TrackMate-StarDist-2.0.0.jar.patched \
+    && echo "[patch] TrackMate-StarDist 2.0.0 ClassCastException fix applied"
+
+# Post-install fixes:
+#   * SPIM_Registration is superseded by BigStitcher's multiview-reconstruction
+#     (same menu commands → duplicate-command warnings).
+#   * 3D ImageJ Suite: mcib3d-core must sit in jars/, not plugins/, or every
+#     3D Suite plugin except About_ fails with NoClassDefFoundError.
+#   * SLF4J: Fiji ships the SLF4J 2.x API but logback-classic 1.2.x binds the
+#     1.7.x way, which 2.x ignores ("No SLF4J providers" warnings). Swap in the
+#     2.x NOP provider; a copy in /opt/fiji-patches lets the entrypoint restore
+#     it into a fiji_jars named volume created by an older image.
+#   * protobuf: CSBDeep's TensorFlow 1.x bindings need protobuf-java 3.6.x; a
+#     newer jar shadows it (NoSuchMethodError makeExtensionsImmutable) and
+#     StarDist/CSBDeep predictions come back empty.
+#   * nashorn: Java 15+ dropped the built-in JavaScript engine that Fiji .js
+#     macros ask for by name. Fiji ships nashorn-core 15.6 itself by now, but
+#     the entrypoint looks for the 15.4 jar by file name and downloads it when
+#     it is absent (its own de-duplication then removes the older jar again).
+# The entrypoint makes the last two fixes itself when the jars are missing — by
+# downloading them at container start. Doing it here keeps the first start, and
+# StarDist, working without a network.
+RUN set -e; cd /opt/Fiji.app/jars; \
+    find /opt/Fiji.app/plugins -name 'SPIM_Registration*.jar' -delete; \
+    find /opt/Fiji.app/plugins -name 'mcib3d-core*.jar' -exec mv -v {} /opt/Fiji.app/jars/ \; ; \
+    rm -f logback-classic-1.2*.jar protobuf-java-*.jar protobuf-java-util-*.jar; \
+    fetch() { wget -q "https://repo1.maven.org/maven2/$1" -O "$(basename "$1")" \
+              && echo "$2  $(basename "$1")" | sha256sum -c -; }; \
+    fetch org/slf4j/slf4j-nop/2.0.16/slf4j-nop-2.0.16.jar \
+          deca6c04ed35515a0a911fa44c0e836bee92c0c59d2e8fa9bab8ffbc464a9ba7; \
+    fetch com/google/protobuf/protobuf-java/3.6.1/protobuf-java-3.6.1.jar \
+          fb66d913ff0578553b2e28a3338cbbbe2657e6cfe0e98d939f23aea219daf508; \
+    fetch org/openjdk/nashorn/nashorn-core/15.4/nashorn-core-15.4.jar \
+          6f816e84dfd63a81d4eaa7829c08337bbaff3ec683ff3bf6bbd90d017a00dc6f; \
+    cp slf4j-nop-2.0.16.jar /opt/fiji-patches/
+
+# Bundled jars. CSBDeep/StarDist/Clipper are only on maven.scijava.org, which is
+# frequently unavailable. The BIOP Cellpose wrapper (ch.epfl.biop.wrappers.
+# cellpose.*, runs Cellpose directly and returns the label image in-process) is
+# bundled alone rather than enabling the whole PTBIOP site, to avoid version
+# drift against the pinned jars.
+COPY bundled_jars/csbdeep-0.6.0.jar                 /opt/Fiji.app/jars/
+COPY bundled_jars/StarDist_-0.3.0-scijava.jar       /opt/Fiji.app/plugins/
+COPY bundled_jars/Clipper-6.4.2.jar                 /opt/Fiji.app/jars/
+COPY bundled_jars/ijl-utilities-wrappers-0.12.1.jar /opt/Fiji.app/jars/
+
+# arm64: the upstream CSBDeep jar depends on TensorFlow Java 1.x JNI artifacts
+# that ship no linux/aarch64 natives. Use the prebuilt single jar with an
+# isolated TensorFlow Java 1.1.0 runtime (TensorFlow core 2.18.0) inside.
+ARG CSBDEEP_TFJAVA_JAR_URL="https://github.com/audreyeternal/CSBDeep/releases/download/csbdeep-tfjava-arm64-v0.6.0/csbdeep-0.6.0-tfjava-linux-arm64.jar"
+ARG CSBDEEP_TFJAVA_JAR_SHA256="065702602843af513ebcff8f423903d33755e6d2285456360f6a286444d8704e"
+RUN set -e; \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        wget -q -O /tmp/csbdeep-arm64.jar "$CSBDEEP_TFJAVA_JAR_URL"; \
+        echo "$CSBDEEP_TFJAVA_JAR_SHA256  /tmp/csbdeep-arm64.jar" | sha256sum -c -; \
+        cp /tmp/csbdeep-arm64.jar /opt/Fiji.app/jars/csbdeep-0.6.0.jar; \
+        mv /tmp/csbdeep-arm64.jar /opt/fiji-patches/csbdeep-0.6.0-tfjava-linux-arm64.jar; \
+    fi
+
+# Fiji's bundled JDK becomes the system Java (JAVA_HOME=/opt/java in the final
+# stage). Record its location so the final stage can link it.
+RUN JAVA_BIN="$(find /opt/Fiji.app/java -type f -path '*/bin/java' | head -1)" \
+    && [ -n "$JAVA_BIN" ] \
+    && dirname "$(dirname "$JAVA_BIN")" > /opt/fiji-patches/java_home \
+    && "$JAVA_BIN" -version
+
+# ── py-base: uv, the Python interpreters, build tools, the lock files ────────
+FROM base AS py-base
+# Build-only tools: a compiler for sdists without wheels (mahotas, pulled in by
+# cp_measure; more of them on arm64) and git for the two GitHub-pinned packages.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake git \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=uv /uv /usr/local/bin/uv
+
+# Bytecode is NOT compiled here: the final stage hardlinks identical files
+# across the envs first and compiles afterwards (a .pyc records its source's
+# mtime, which linking changes).
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    UV_PYTHON_PREFERENCE=only-managed \
+    UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=0
+# 3.13 main env. 3.12 for the two torch envs: cellpose 3 caps numpy<2.1 (no 3.13
+# wheels) and BrainGlobe needs >=3.12. 3.11 is the last Python with TensorFlow
+# 2.15 wheels.
+ARG PYTHON_MAIN=3.13.14
+ARG PYTHON_TORCH=3.12.13
+ARG PYTHON_TF=3.11.15
+RUN uv python install "$PYTHON_MAIN" "$PYTHON_TORCH" "$PYTHON_TF"
+
+COPY docker/requirements/ /tmp/requirements/
+# CUDA runtime wheels of torch+cu126, frozen from the tested conda GPU image.
+COPY constraints/napari-mcp-gpu.txt /tmp/requirements/torch-cu126.txt
+COPY --chmod=755 docker/install_env.sh /usr/local/bin/install_env
+
+# ── env-main: the agent, GUI, pyimagej and the default analyst env ───────────
+FROM py-base AS env-main
+ARG TARGETARCH
+ARG PYTHON_MAIN
+RUN --mount=type=cache,target=/root/.cache/uv \
+    install_env main main "$PYTHON_MAIN" \
+    && QT_QPA_PLATFORM=offscreen /opt/uv/envs/main/bin/python -c \
+        "import imagej, scyjava, jpype, PySide6.QtWidgets, langchain, langgraph, deepagents, \
+         langchain_openai, langchain_qdrant, qdrant_client, fastembed, fastmcp, tiktoken, \
+         pymupdf4llm, skimage, sklearn, scipy, pandas, seaborn, plotnine, bigfish, cp_measure, \
+         cv2, tifffile, pydicom, readlif, bioio, websockify, langgraph.checkpoint.sqlite; \
+         print('[OK] main env')"
+
+# ── env-napari: napari viewer + micro_sam + Cellpose-SAM + BrainGlobe ────────
+# One env for three upstream ones (napari-mcp, cellpose4, brainglobe); see
+# docker/requirements/napari.in.
+FROM py-base AS env-napari
+ARG TARGETARCH
+ARG USE_GPU=false
+ARG CUDA_TAG=cu126
+ARG PYTHON_TORCH
+RUN --mount=type=cache,target=/root/.cache/uv \
+    install_env napari-mcp napari "$PYTHON_TORCH" torch
+
+# Patch napari-mcp for Agent J's persistent, interactive viewer (see
+# patch_napari_mcp/patch_qt_helpers.py). Fails the build if upstream drifts.
+COPY patch_napari_mcp/patch_qt_helpers.py /tmp/patch_qt_helpers.py
+RUN /opt/uv/envs/napari-mcp/bin/python /tmp/patch_qt_helpers.py
+
+# Import everything the env is for. The micro_sam annotator chain (zarr →
+# numcodecs → numpy C API) is the part that broke in MMV-Lab/Agentic-J#9;
+# training_ui is the module micro_sam 2.0 removed.
+RUN QT_QPA_PLATFORM=offscreen /opt/uv/envs/napari-mcp/bin/python -c \
+        "import numpy, torch, torchvision, napari, napari_mcp, fastmcp, qtpy; \
+         assert qtpy.API_NAME == 'PyQt6', qtpy.API_NAME; \
+         import micro_sam, mobile_sam, segment_anything, torch_em, elf, zarr, numcodecs; \
+         import micro_sam.sam_annotator; \
+         from micro_sam.sam_annotator.training_ui import TrainingWidget; \
+         import cellpose; from cellpose import models, version; assert version.startswith('4.'), version; \
+         import brainglobe_atlasapi, brainglobe_space, brainglobe_utils, brainreg; \
+         print('[OK] napari-mcp env: napari', napari.__version__, 'micro_sam', micro_sam.__version__, \
+               'cellpose', version, 'brainreg', brainreg.__version__, 'numpy', numpy.__version__, \
+               'torch', torch.__version__, 'cuda_build', torch.version.cuda)"
+
+# ── env-cellpose: Cellpose 3 + Omnipose ──────────────────────────────────────
+FROM py-base AS env-cellpose
+ARG TARGETARCH
+ARG USE_GPU=false
+ARG CUDA_TAG=cu126
+ARG PYTHON_TORCH
+RUN --mount=type=cache,target=/root/.cache/uv \
+    install_env cellpose cellpose "$PYTHON_TORCH" torch \
+    && /opt/uv/envs/cellpose/bin/cellpose --version \
+    && /opt/uv/envs/cellpose/bin/python -c \
+        "import numpy, torch, tifffile; from cellpose import models, version; \
+         assert version.startswith('3.'), version; import cellpose_omni, omnipose; \
+         print('[OK] cellpose env: cellpose', version, 'numpy', numpy.__version__, \
+               'tifffile', tifffile.__version__, 'torch', torch.__version__, 'cuda_build', torch.version.cuda)"
+
+# ── env-stardist: TensorFlow + CSBDeep + StarDist ────────────────────────────
+FROM py-base AS env-stardist
+ARG TARGETARCH
+ARG USE_GPU=false
+ARG PYTHON_TF
+# GPU (x86-64 only): swap tensorflow-cpu for tensorflow[and-cuda], which brings
+# its own CUDA 12.2 runtime wheels; everything else stays on the lock.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    install_env stardist stardist "$PYTHON_TF" \
+    && if [ "$USE_GPU" = "true" ] && [ "$TARGETARCH" != "arm64" ]; then \
+        uv pip uninstall --python /opt/uv/envs/stardist/bin/python tensorflow-cpu \
+        && uv pip install --python /opt/uv/envs/stardist/bin/python \
+            "tensorflow[and-cuda]==2.15.1" --constraint /tmp/requirements/stardist.txt; \
+    fi \
+    && /opt/uv/envs/stardist/bin/python -c \
+        "import numpy, stardist, csbdeep, tensorflow as tf; from stardist.models import StarDist2D; \
+         print('[OK] stardist env: tf', tf.__version__, 'stardist', stardist.__version__, \
+               'csbdeep', csbdeep.__version__, 'numpy', numpy.__version__, \
+               'cuda_build', tf.test.is_built_with_cuda())"
+
+# ── models: pinned model weights, each from a primary host or a mirror ───────
+FROM base AS models
+COPY docker/models.txt /tmp/models.txt
+COPY --chmod=755 docker/fetch_models.sh /usr/local/bin/fetch_models
+RUN fetch_models /tmp/models.txt /opt/models && chmod -R a+rX /opt/models
+
+# ── novnc: the browser VNC client (static files) ─────────────────────────────
+# From the upstream release instead of Debian's `novnc` package, which pulls a
+# system Python + numpy. The websocket proxy (websockify) is in the main env.
+FROM base AS novnc
+ARG NOVNC_VERSION=1.5.0
+RUN mkdir -p /usr/share/novnc \
+    && curl -fsSL "https://github.com/novnc/noVNC/archive/refs/tags/v${NOVNC_VERSION}.tar.gz" \
+       | tar xz --strip-components=1 -C /usr/share/novnc \
+    && rm -rf /usr/share/novnc/tests /usr/share/novnc/docs /usr/share/novnc/snap \
+              /usr/share/novnc/utils /usr/share/novnc/po \
+    # Default scaling mode → "Local Scaling" (noVNC keeps the setting in the
+    # browser's localStorage; this changes the default for fresh sessions).
+    && sed -i "s/initSetting('resize', 'off')/initSetting('resize', 'scale')/" \
+       /usr/share/novnc/app/ui.js \
+    && grep -q "initSetting('resize', 'scale')" /usr/share/novnc/app/ui.js \
+    && ln -s vnc.html /usr/share/novnc/index.html
+
+# ── maven: Apache Maven, for pyimagej ────────────────────────────────────────
+# scyjava insists on a Maven before it lets jgo look at its cache, and downloads
+# one at first start if `mvn` is not on PATH — a start-up that needs the network.
+# 9 MB here avoids that. It runs on Fiji's JDK (JAVA_HOME).
+FROM base AS maven
+ARG MAVEN_VERSION=3.9.9
+ARG MAVEN_SHA512=a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b
+RUN curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+        -o /tmp/maven.tar.gz \
+    && echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c - \
+    && mkdir -p /opt/maven \
+    && tar xzf /tmp/maven.tar.gz --strip-components=1 -C /opt/maven \
+    && rm /tmp/maven.tar.gz
+
+# ── appsrc: application source, minus build-only files ───────────────────────
+FROM base AS appsrc
+COPY . /app
+# keys.py is .dockerignored (real secrets); ship the template in its place.
+RUN rm -rf /app/bundled_cache /app/bundled_jars /app/docker /app/docs /app/constraints \
+           /app/patch_napari_mcp /app/patch_stardist /app/patch_micro_sam \
+           /app/Dockerfile* /app/environment.yml \
+    && cp /app/src/config/keys_template.py /app/src/config/keys.py
+
+# ── seedcache: pre-warmed jgo/Maven cache for pyimagej ───────────────────────
+# pyimagej resolves imglib2-imglyb via jgo at first start; maven.scijava.org is
+# unreliable, so the resolved cache ships with the repo. The entrypoint copies
+# it into ~/.jgo and ~/.m2 (the home dir is a named volume).
+FROM base AS seedcache
+COPY bundled_cache/imagentj-seed-cache.tar.gz /tmp/imagentj-seed-cache.tar.gz
+RUN mkdir -p /opt/imagentj-seed \
+    && tar xzf /tmp/imagentj-seed-cache.tar.gz -C /opt/imagentj-seed \
+    && chmod -R a+rX /opt/imagentj-seed
+
+# ── cpu: the runtime image ───────────────────────────────────────────────────
+FROM base AS cpu
+ARG TARGETARCH
+ARG USE_GPU=false
+
+# Register the NVIDIA OpenCL driver (GPU builds only). CLIJ/CLIJ2 reach the GPU
+# through OpenCL, not CUDA. The container runtime (CDI) mounts
+# libnvidia-opencl.so.1 but does not write the ICD file, and the OpenCL loader
+# finds platforms only via /etc/OpenCL/vendors/*.icd — without this CLIJ2 sees
+# only POCL's CPU device.
+RUN if [ "$USE_GPU" = "true" ] && [ "$TARGETARCH" != "arm64" ]; then \
+        mkdir -p /etc/OpenCL/vendors \
+        && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd; \
+    fi
+
+# The Python envs, assembled in ONE layer so that identical files can share
+# storage: copy the four envs, hardlink duplicates across them (the torch stack
+# of napari-mcp and cellpose above all), then compile bytecode — site-packages
+# are root-owned at runtime, so Python could never cache .pyc files itself and
+# would recompile torch, Qt and langchain on every start.
+#
+# conda compatibility. The repository addresses the conda image's layout:
+# /opt/conda/envs/<name>/bin/python, `conda run`, six env names. Here
+#   /opt/conda/envs            → /opt/uv/envs
+#   local_imagent_J            → main
+#   cellpose4, brainglobe      → napari-mcp
+#   /opt/conda/bin/conda       → docker/conda_shim.sh
+#   <main>/lib/jvm             → Fiji's JDK (the conda image's JAVA_HOME)
+#   <napari-mcp>/lib/python3.11 → python3.12 (.imagentj/mcp.json names the Qt
+#                                plugin dir by the conda image's Python version)
+RUN --mount=type=bind,from=py-base,source=/opt/uv/python,target=/mnt/python \
+    --mount=type=bind,from=env-main,source=/opt/uv/envs/main,target=/mnt/envs/main \
+    --mount=type=bind,from=env-napari,source=/opt/uv/envs/napari-mcp,target=/mnt/envs/napari-mcp \
+    --mount=type=bind,from=env-cellpose,source=/opt/uv/envs/cellpose,target=/mnt/envs/cellpose \
+    --mount=type=bind,from=env-stardist,source=/opt/uv/envs/stardist,target=/mnt/envs/stardist \
+    set -e \
+    && mkdir -p /opt/uv/envs \
+    && cp -a /mnt/python /opt/uv/python \
+    && cp -a /mnt/envs/. /opt/uv/envs/ \
+    && echo "[envs] before linking: $(du -sh /opt/uv | cut -f1)" \
+    && hardlink --ignore-time --minimum-size 4096 --quiet /opt/uv/envs \
+    && echo "[envs] after linking:  $(du -sh /opt/uv | cut -f1)" \
+    && for env in main napari-mcp cellpose stardist; do \
+           /opt/uv/envs/$env/bin/python -m compileall -q -j 0 /opt/uv/envs/$env/lib >/dev/null 2>&1 || true; \
+       done \
+    && echo "[envs] with bytecode:  $(du -sh /opt/uv | cut -f1)" \
+    && ln -s main       /opt/uv/envs/local_imagent_J \
+    && ln -s napari-mcp /opt/uv/envs/cellpose4 \
+    && ln -s napari-mcp /opt/uv/envs/brainglobe \
+    && ln -s python3.12 /opt/uv/envs/napari-mcp/lib/python3.11 \
+    && mkdir -p /opt/conda/bin /opt/conda/etc/profile.d \
+    && ln -s /opt/uv/envs /opt/conda/envs \
+    && ln -s /opt/uv/envs/cellpose/bin/cellpose /opt/conda/bin/cellpose
+
+COPY --chmod=755 docker/conda_shim.sh    /opt/conda/bin/conda
+COPY --chmod=644 docker/conda_profile.sh /opt/conda/etc/profile.d/conda.sh
+
+COPY --from=fiji --chown=imagentj:imagentj /opt/Fiji.app /opt/Fiji.app
+COPY --from=fiji /opt/fiji-patches /opt/fiji-patches
+COPY --from=novnc /usr/share/novnc /usr/share/novnc
+COPY --from=seedcache /opt/imagentj-seed /opt/imagentj-seed
+COPY --from=maven /opt/maven /opt/maven
+COPY --from=models /opt/models /opt/models
+
+# TrackMate-Cellpose hardcodes the micromamba path: older versions use
+# /usr/local/opt/micromamba/bin/micromamba, newer /opt/micromamba/bin/micromamba.
+# Both get the repository's micromamba_shim.sh (docker-compose bind-mounts the
+# same file there), which forwards to /opt/conda/bin/conda — here the uv shim.
+COPY --chmod=755 micromamba_shim.sh /usr/local/opt/micromamba/bin/micromamba
+RUN ln -sf micromamba /usr/local/opt/micromamba/bin/conda \
+    && mkdir -p /opt/micromamba/bin \
+    && cp /usr/local/opt/micromamba/bin/micromamba /opt/micromamba/bin/micromamba \
+    && ln -sf micromamba /opt/micromamba/bin/conda \
+    && ln -s "$(cat /opt/fiji-patches/java_home)" /opt/java \
+    && ln -s /opt/java /opt/uv/envs/main/lib/jvm \
+    && /opt/java/bin/java -version \
+    # DeepImageJ runs Python models through Appose, which builds its envs here.
+    && mkdir -p /opt/appose && chown imagentj:imagentj /opt/appose
+
+# SCIJAVA_PYTHON: the interpreter TrackMate-StarDist looks for.
+# MICROSAM_CACHEDIR: where micro_sam looks for (and the image provides) checkpoints.
+ENV PATH=/opt/uv/envs/main/bin:/opt/conda/bin:/opt/java/bin:/opt/maven/bin:$PATH \
+    VIRTUAL_ENV=/opt/uv/envs/main \
+    CONDA_DEFAULT_ENV=local_imagent_J \
+    FIJI_PATH=/opt/Fiji.app \
+    JAVA_HOME=/opt/java \
+    SCIJAVA_PYTHON=/opt/conda/envs/stardist/bin/python \
+    APPOSE_HOME=/opt/appose \
+    MICROSAM_CACHEDIR=/home/imagentj/.cache/micro_sam \
+    PYTHONPATH=/app:/app/src \
+    LIBGL_ALWAYS_SOFTWARE=1
+
+# Home directory content baked into the image. /home/imagentj is the
+# imagentj_home named volume at runtime; the entrypoint seeds it from
+# /home/imagentj.seed. ~/.cellpose/models is additionally its own named volume
+# (cellpose_models), which Docker initialises from this layer.
+#   * TrackMate v8 conda prefs: point TrackMate at the conda shim.
+#   * Model weights: symlinks into /opt/models, so the files exist once in the
+#     image rather than in the home directory AND its seed. Cellpose and pooch
+#     (micro_sam) both follow them; a model downloaded or fine-tuned later is a
+#     regular file next to the links.
+RUN mkdir -p /home/imagentj/.imagej /home/imagentj/.cache/micro_sam/models /home/imagentj/.cellpose/models \
+    && printf '[trackmate]\ncondaRootPrefix=/opt/conda\ncondaExecutable=/opt/conda/bin/conda\n' \
+        > /home/imagentj/.imagej/trackmate-conda.prefs \
+    && ln -s /opt/models/cellpose/*  /home/imagentj/.cellpose/models/ \
+    && ln -s /opt/models/micro_sam/* /home/imagentj/.cache/micro_sam/models/ \
+    && chown -R imagentj:imagentj /home/imagentj \
+    && cp -a /home/imagentj /home/imagentj.seed
+
+# The baked micro_sam checkpoints must match the installed micro_sam's own
+# registry: pooch re-downloads a file whose hash differs, at first use, inside
+# napari's Qt thread. A mismatch fails the build instead.
+COPY patch_micro_sam/verify_micro_sam_models.py /tmp/verify_micro_sam_models.py
+RUN /opt/uv/envs/napari-mcp/bin/python /tmp/verify_micro_sam_models.py \
+        vit_t_lm vit_t_em_organelles vit_b_lm \
+    && rm /tmp/verify_micro_sam_models.py
+
+# ── Application code ─────────────────────────────────────────────────────────
+WORKDIR /app
+COPY --from=appsrc --chown=imagentj:imagentj /app /app
+# The qdrant_data dir must exist and be writable (bind-mounted in compose).
+# /app itself was created root-owned by WORKDIR (COPY --chown only covers its
+# contents); the entrypoint runs as imagentj and creates /app/data, which a
+# plain `docker run` without the compose bind mounts would otherwise fail on.
+RUN mkdir -p /app/qdrant_data && chown imagentj:imagentj /app /app/qdrant_data
+
+# The snapshot the agent's check_environment tool reads, generated from this
+# image (docker/make_snapshot.py). data/environment/container_snapshot.md
+# describes the conda image; its curated rows are reused.
+COPY data/environment/container_snapshot.md /tmp/conda_snapshot.md
+COPY docker/make_snapshot.py /tmp/make_snapshot.py
+RUN python /tmp/make_snapshot.py /tmp/conda_snapshot.md /opt/imagentj/container_snapshot.md \
+    && rm /tmp/make_snapshot.py /tmp/conda_snapshot.md
+ENV IMAGENTJ_CONTAINER_SNAPSHOT=/opt/imagentj/container_snapshot.md
+
+COPY --chmod=755 docker-entrypoint.sh /docker-entrypoint.sh
+
+ENV DISPLAY=:1 \
+    QT_QPA_PLATFORM=xcb \
+    HOME=/home/imagentj
+
+EXPOSE 6080
+USER imagentj
+ENTRYPOINT ["/docker-entrypoint.sh"]
+CMD ["python", "gui_runner.py"]

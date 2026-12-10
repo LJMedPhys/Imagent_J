@@ -99,6 +99,44 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec imagentj \
   /opt/conda/envs/cellpose/bin/python -c "import torch; print(torch.cuda.is_available())"   # -> True
 ```
 
+## Slim image (optional)
+
+[`Dockerfile.slim`](Dockerfile.slim) builds the same application at roughly a third of the size: about 12 GB instead of 34 GB for the CPU image, and about 21 GB instead of 58 GB for the GPU image. It uses the same compose files, entrypoint, skills and source tree, so switching is one variable:
+
+```bash
+# CPU
+IMAGENTJ_DOCKERFILE=Dockerfile.slim IMAGENTJ_IMAGE=agenticj:slim-cpu docker compose up --build
+
+# GPU (RTX 50xx / B200 / B300 need CUDA_TAG=cu128; see "GPU support" above)
+IMAGENTJ_DOCKERFILE=Dockerfile.slim IMAGENTJ_IMAGE=agenticj:slim-gpu CUDA_TAG=cu128 \
+  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+```
+
+Use a fresh compose project (or `docker compose down -v` first) when switching an existing installation: the `fiji_jars`, `fiji_plugins` and `imagentj_home` volumes otherwise keep the files of the previous image.
+
+What is in it:
+
+| Kept | Where |
+|------|-------|
+| Fiji with the StarDist, CSBDeep, DeepImageJ, TrackMate and CLIJ2 plugins | `/opt/Fiji.app` |
+| micro_sam (`vit_t_lm`, `vit_t_em_organelles`, `vit_b_lm`), Cellpose-SAM, BrainGlobe, napari | env `napari-mcp` (also reachable as `cellpose4` and `brainglobe`) |
+| Cellpose 3 and Omnipose | env `cellpose` |
+| StarDist and CSBDeep (TensorFlow 2.15) | env `stardist` |
+
+What differs from the conda image:
+
+- **No conda, pip or micromamba inside the container.** The environments are uv virtual environments under the usual `/opt/conda/envs/<name>` paths, installed from the lock files in [`docker/requirements/`](docker/requirements/). `conda run -n <env>`, `conda activate <env>` and `micromamba run -n <env>` work; `conda install` and `conda create` do not. To add a package, add it to the matching `.in` file, run `docker/requirements/compile.sh` and rebuild.
+- **No docling.** Reading PDFs in a chat (PyMuPDF) is unaffected. Only re-ingesting documents into the RAG database (`src/imagentj/rag/loaders.py`) needs docling, in a separate environment.
+- **Model weights are checked at build time.** Every file in [`docker/models.txt`](docker/models.txt) is pinned by sha256 and has a mirror, so a model host that is down does not fail the build or postpone the download to first use. Cellpose models that are not in that list are downloaded when first used.
+- **x86-64 only is tested.** An arm64 build path exists but has not been run.
+
+Check a built image (runs without network access; exit code is the number of failed checks):
+
+```bash
+docker/smoke_test.sh agenticj:slim-cpu
+docker/smoke_test.sh agenticj:slim-gpu --device nvidia.com/gpu=0
+```
+
 ## Documentation
 
 The full user guide lives in [`user_guide/`](user_guide/):

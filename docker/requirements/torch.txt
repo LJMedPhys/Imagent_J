@@ -1,0 +1,6 @@
+# The torch build shared by the napari-mcp and cellpose envs. Dockerfile.slim
+# installs exactly these from the PyTorch wheel index (CPU, or CUDA_TAG on a GPU
+# build); compile.sh resolves the other packages against them and then leaves
+# them out of the locks. torch 2.11.0 is published for cu126 and cu128 only.
+torch==2.11.0
+torchvision==0.26.0
