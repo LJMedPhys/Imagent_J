@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start Agentic-J with the image that fits this machine (Linux, WSL2, Intel Mac).
+# Start Agentic-J with the image that fits this machine (Linux, WSL2, macOS).
 #
 #   ./start.sh                 detect the GPU, fetch the image if needed, start
 #   ./start.sh --dry-run       only print what would be chosen
@@ -8,9 +8,11 @@
 #   ./start.sh down            any other docker compose command instead of "up -d"
 #
 # The image comes in three variants, <repository>:<version>-<variant>:
-#   cpu     no NVIDIA GPU, or Docker cannot hand one to a container
+#   cpu     no NVIDIA GPU, or Docker cannot hand one to a container; x86-64
+#           and arm64 (Apple Silicon, Linux on ARM)
 #   cu128   NVIDIA driver 570+, GPUs from RTX 20xx / T4 up to RTX 50xx / B300
 #   cu126   NVIDIA driver 560+, GPUs from GTX 9xx up to RTX 40xx / H100
+# cu128 and cu126 are x86-64 images: an arm64 machine gets cpu.
 # The host needs no CUDA installation: each image carries its own CUDA runtime.
 # What has to match is the driver (new enough for that runtime) and the GPU
 # generation (the PyTorch build of the image must contain code for it).
@@ -117,8 +119,14 @@ fi
 
 case "$(uname -m)" in
     x86_64|amd64) ;;
-    *) die "this image exists for x86-64 only and this machine is $(uname -m).
-        On Apple Silicon or another arm64 machine build the conda image instead:  docker compose up --build" ;;
+    arm64|aarch64)
+        # Only the CPU image is built for arm64 (Dockerfile.uv: GPU is x86-64 only).
+        if [ "$VARIANT" != cpu ]; then
+            [ -n "$GPU_INFO" ] || die "variant $VARIANT exists for x86-64 only and this machine is $(uname -m). Use --variant cpu."
+            REASON="$GPU_INFO, but the GPU images exist for x86-64 only and this machine is $(uname -m)"
+            VARIANT=cpu
+        fi ;;
+    *) die "this image exists for x86-64 and arm64 only and this machine is $(uname -m)." ;;
 esac
 
 REPO="${IMAGENTJ_REPO:-mmvlab/agentic_j}"

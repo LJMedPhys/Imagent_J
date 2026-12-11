@@ -43,8 +43,9 @@
 #     unreachable model host no longer fails the build or defers the download
 #     to first use.
 #
-# Stages: uv → base → fiji / py-base → env-main, env-napari, env-cellpose,
-#         env-stardist / models / novnc / maven / appsrc / seedcache → cpu (final)
+# Stages: uv → base → fiji / py-base → niftyreg (arm64) → env-main, env-napari,
+#         env-cellpose, env-stardist / models / novnc / maven / appsrc /
+#         seedcache → cpu (final)
 # The stages are independent, so BuildKit builds them in parallel. The final
 # stage is named `cpu` for docker-compose's `target: cpu`; the GPU variant is
 # the same stage built with USE_GPU=true (docker-compose.gpu.yml).
@@ -267,6 +268,39 @@ COPY docker/requirements/ /tmp/requirements/
 COPY constraints/napari-mcp-gpu.txt /tmp/requirements/torch-cu126.txt
 COPY --chmod=755 docker/install_env.sh /usr/local/bin/install_env
 
+# ── niftyreg: NiftyReg binaries for linux/arm64 ──────────────────────────────
+# brainreg registers with NiftyReg and carries the binaries in its wheel, for
+# x86-64 Linux only (brainreg/core/bin/nifty_reg/linux_x64). On arm64 they are
+# built here, from the commit brainreg names in niftyreg_version.txt, and the
+# env-napari stage puts them into that folder. On x86-64 this stage is empty.
+#   USE_SSE=OFF       the SSE code is x86 intrinsics
+#   BUILD_ALL_DEP=ON  zlib and libpng from the source tree, linked statically
+#                     (as in the binaries brainreg ships): only libgomp is
+#                     needed at runtime, and `base` installs it
+#   default(none)     dropped from the OpenMP pragmas. The 2018 sources predate
+#                     GCC 9, which also wants const variables listed there;
+#                     without the clause every unlisted variable is shared,
+#                     which is what the pragmas already spell out.
+FROM py-base AS niftyreg
+ARG TARGETARCH
+ARG NIFTYREG_COMMIT=4e4525b84223c182b988afaa85e32ac027774c42
+RUN mkdir -p /opt/niftyreg/bin \
+    && if [ "$TARGETARCH" = "arm64" ]; then \
+        git init -q /tmp/niftyreg && cd /tmp/niftyreg \
+        && git fetch -q --depth 1 https://github.com/KCL-BMEIS/niftyreg.git "$NIFTYREG_COMMIT" \
+        && git checkout -q FETCH_HEAD \
+        && grep -rl 'default(none)' --include='*.cpp' --include='*.h' --include='*.c' . \
+           | xargs sed -i 's/[[:space:]]*default(none)//' \
+        && cmake -S . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+                 -DUSE_SSE=OFF -DUSE_OPENMP=ON -DBUILD_ALL_DEP=ON -DBUILD_TESTING=OFF > /dev/null \
+        && cmake --build build -j "$(nproc)" > /dev/null \
+        && for b in reg_aladin reg_average reg_f3d reg_jacobian reg_measure reg_resample reg_tools reg_transform; do \
+               install -m 755 "build/reg-apps/$b" /opt/niftyreg/bin/ || exit 1; \
+           done \
+        && echo "[niftyreg] reg_aladin $(/opt/niftyreg/bin/reg_aladin --version) for $(uname -m)" \
+        && cd / && rm -rf /tmp/niftyreg; \
+    fi
+
 # ── env-main: the agent, GUI, pyimagej and the default analyst env ───────────
 FROM py-base AS env-main
 ARG TARGETARCH
@@ -290,6 +324,16 @@ ARG CUDA_TAG=cu126
 ARG PYTHON_TORCH
 RUN --mount=type=cache,target=/root/.cache/uv \
     install_env napari-mcp napari "$PYTHON_TORCH" torch
+
+# arm64: brainreg's wheel has NiftyReg for x86-64 only. Put the build of the
+# niftyreg stage in its place — same folder, brainreg picks it by OS name.
+RUN --mount=type=bind,from=niftyreg,source=/opt/niftyreg/bin,target=/mnt/niftyreg \
+    if [ "$TARGETARCH" = "arm64" ]; then \
+        d="$(find /opt/uv/envs/napari-mcp/lib -type d -path '*/brainreg/core/bin/nifty_reg/linux_x64')" \
+        && [ -d "$d" ] \
+        && install -m 755 /mnt/niftyreg/reg_* "$d/" \
+        && echo "[niftyreg] $d: reg_aladin $("$d/reg_aladin" --version)"; \
+    fi
 
 # Patch napari-mcp for Agent J's persistent, interactive viewer (see
 # patch_napari_mcp/patch_qt_helpers.py). Fails the build if upstream drifts.

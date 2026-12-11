@@ -107,12 +107,12 @@ The image comes in three variants, and the start script picks the one that fits 
 
 | Variant | Chosen when |
 |---------|-------------|
-| `cpu` | no NVIDIA GPU, or Docker cannot pass one to a container (CDI not enabled, see "GPU support" above) |
+| `cpu` | no NVIDIA GPU, or Docker cannot pass one to a container (CDI not enabled, see "GPU support" above); always on arm64 |
 | `cu128` | NVIDIA driver 570 or newer and GPUs from RTX 20xx / T4 up to RTX 50xx / B300 |
 | `cu126` | NVIDIA driver 560 or newer and GPUs from GTX 9xx up to RTX 40xx / H100 |
 
 ```bash
-./start.sh              # Linux, WSL2, Intel Mac: detect, get the image, start
+./start.sh              # Linux, WSL2, macOS: detect, get the image, start
 ./start.sh --dry-run    # only show which variant would be used, and why
 ./start.sh down         # any other docker compose command
 ```
@@ -152,7 +152,7 @@ What differs from the conda image:
 - **No conda, pip or micromamba inside the container.** The environments are uv virtual environments under the usual `/opt/conda/envs/<name>` paths, installed from the lock files in [`docker/requirements/`](docker/requirements/). `conda run -n <env>`, `conda activate <env>` and `micromamba run -n <env>` work; `conda install` and `conda create` do not. To add a package, add it to the matching `.in` file, run `docker/requirements/compile.sh` and rebuild.
 - **No docling.** Reading PDFs in a chat (PyMuPDF) is unaffected. Only re-ingesting documents into the RAG database (`src/imagentj/rag/loaders.py`) needs docling, in a separate environment.
 - **Model weights are checked at build time.** Every file in [`docker/models.txt`](docker/models.txt) is pinned by sha256 and has a mirror, so a model host that is down does not fail the build or postpone the download to first use. Cellpose models that are not in that list are downloaded when first used.
-- **x86-64 only is tested.** An arm64 build path exists but has not been run.
+- **arm64 has the CPU image only.** `0.4.0-cpu` is built and smoke-tested on x86-64 and on arm64 (Apple Silicon); the GPU variants are x86-64. On arm64 the versions are the same, a few packages without an arm64 wheel are compiled during the build, and NiftyReg (for brainreg, whose wheel carries x86-64 binaries only) is built from source.
 
 Check a built image (runs without network access; exit code is the number of failed checks):
 
