@@ -431,8 +431,9 @@ RUN curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/b
 FROM base AS appsrc
 COPY . /app
 # keys.py is .dockerignored (real secrets); ship the template in its place.
+# qdrant_data ships separately, as /opt/qdrant-seed (the kb stage).
 RUN rm -rf /app/bundled_cache /app/bundled_jars /app/docker /app/docs /app/constraints \
-           /app/patch_napari_mcp /app/patch_stardist /app/patch_micro_sam \
+           /app/patch_napari_mcp /app/patch_stardist /app/patch_micro_sam /app/qdrant_data \
            /app/Dockerfile* /app/environment.yml \
     && cp /app/src/config/keys_template.py /app/src/config/keys.py
 
@@ -445,6 +446,27 @@ COPY bundled_cache/imagentj-seed-cache.tar.gz /tmp/imagentj-seed-cache.tar.gz
 RUN mkdir -p /opt/imagentj-seed \
     && tar xzf /tmp/imagentj-seed-cache.tar.gz -C /opt/imagentj-seed \
     && chmod -R a+rX /opt/imagentj-seed
+
+# ── kb: the RAG knowledge base (Qdrant local storage) ─────────────────────────
+# /app/qdrant_data is a bind mount in docker-compose, which would hide anything
+# baked there, so the image keeps the knowledge base at /opt/qdrant-seed and the
+# entrypoint copies it into /app/qdrant_data when that is empty or holds Git LFS
+# stubs (a clone without git-lfs). The *.sqlite files are Git LFS objects: a
+# build context with the ~130-byte stubs instead of the data fails here rather
+# than shipping an image with an empty knowledge base.
+FROM base AS kb
+COPY qdrant_data/ /opt/qdrant-seed/
+RUN set -e; \
+    test -f /opt/qdrant-seed/meta.json; \
+    n=0; for f in $(find /opt/qdrant-seed -name storage.sqlite); do \
+        if head -c 64 "$f" | grep -q '^version https://git-lfs'; then \
+            echo "ERROR: $f is a Git LFS stub; run 'git lfs pull' before building." >&2; exit 1; \
+        fi; \
+        n=$((n + 1)); \
+    done; \
+    test "$n" -gt 0; \
+    chmod -R a+rX /opt/qdrant-seed; \
+    du -sh /opt/qdrant-seed
 
 # ── cpu: the runtime image ───────────────────────────────────────────────────
 FROM base AS cpu
@@ -565,8 +587,10 @@ RUN /opt/uv/envs/napari-mcp/bin/python /tmp/verify_micro_sam_models.py \
 
 # ── Application code ─────────────────────────────────────────────────────────
 WORKDIR /app
+COPY --from=kb /opt/qdrant-seed /opt/qdrant-seed
 COPY --from=appsrc --chown=imagentj:imagentj /app /app
-# The qdrant_data dir must exist and be writable (bind-mounted in compose).
+# The qdrant_data dir must exist and be writable (bind-mounted in compose; the
+# entrypoint seeds it from /opt/qdrant-seed).
 # /app itself was created root-owned by WORKDIR (COPY --chown only covers its
 # contents); the entrypoint runs as imagentj and creates /app/data, which a
 # plain `docker run` without the compose bind mounts would otherwise fail on.

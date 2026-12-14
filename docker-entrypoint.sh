@@ -199,6 +199,51 @@ rm -f /tmp/.X11-unix/X1
 # The parent directory is world-writable, so rm works regardless of the lock's owner.
 rm -f /app/qdrant_data/.lock && echo "[entrypoint] Removed stale Qdrant lock" || true
 
+# ── Seed the RAG knowledge base ──────────────────────────────────────────────
+# The image carries the knowledge base at /opt/qdrant-seed. /app/qdrant_data is
+# usually a bind mount of the host's ./qdrant_data (start.sh / docker-compose),
+# which hides anything in the image there, and on a clone made without git-lfs
+# its storage.sqlite files are ~130-byte LFS stubs. Copy a seed file when the
+# target is missing or is such a stub; leave real files alone, so collections
+# the agent has written to (codingerrors_and_solutions) and a host knowledge
+# base that is newer than the image survive restarts.
+if [ -d /opt/qdrant-seed ]; then
+    python3 - /opt/qdrant-seed "${QDRANT_DATA_PATH:-/app/qdrant_data}" <<'PYEOF' || true
+import shutil, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+
+def is_lfs_stub(p):
+    try:
+        with open(p, 'rb') as fh:
+            return fh.read(64).startswith(b'version https://git-lfs')
+    except OSError:
+        return False
+
+copied, kept, failed = [], 0, 0
+for f in sorted(src.rglob('*')):
+    if not f.is_file():
+        continue
+    rel = f.relative_to(src)
+    target = dst / rel
+    if target.exists() and not is_lfs_stub(target):
+        kept += 1
+        continue
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + '.seeding')
+        shutil.copyfile(f, tmp)
+        tmp.replace(target)
+        copied.append(str(rel))
+    except OSError as e:
+        failed += 1
+        print(f'[entrypoint] WARNING: cannot seed knowledge base file {target}: {e}', flush=True)
+if copied:
+    print(f'[entrypoint] Knowledge base: seeded {len(copied)} file(s) into {dst}: {", ".join(copied)}', flush=True)
+print(f'[entrypoint] Knowledge base: {len(copied)} seeded, {kept} already present, {failed} failed', flush=True)
+PYEOF
+fi
+
 # ── Ensure Nashorn JavaScript engine JAR is present ──────────────────────────
 # Java 15+ removed the built-in Nashorn engine. Rhino (also installed) covers
 # generic JSR-223 JS, but Fiji macros that request the engine by the name

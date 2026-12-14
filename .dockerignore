@@ -12,7 +12,11 @@ __pycache__/
 data/
 # ... except the environment snapshot, which Dockerfile.uv reads (docker/make_snapshot.py)
 !data/environment/container_snapshot.md
-qdrant_data/
+# The knowledge base (qdrant_data/) IS sent: Dockerfile.uv bakes it into the
+# image as /opt/qdrant-seed. Only Qdrant's runtime lock stays out, and the
+# per-instance copies (qdrant_data_hil2, ...) some checkouts keep next to it.
+qdrant_data/.lock
+qdrant_data_*/
 src/config/keys.py
 .env
 *.log
