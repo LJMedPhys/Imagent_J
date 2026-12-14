@@ -2,12 +2,160 @@
 
 An AI-powered agent for microscopy image analysis. Agentic-J runs ImageJ inside a container together with an LLM-driven chat panel that can plan analyses, write and execute Groovy macros, install plugins, and report results.
 
-## Quick start (Docker)
+## Quick start: from Docker Hub (no Git, no build)
+
+Everything Agentic-J needs (Fiji with its plugins, the deep-learning models, the knowledge base) is inside the published image. You need:
+
+- **Docker**: [Docker Desktop](https://www.docker.com/products/docker-desktop/) on macOS and Windows, Docker Engine on Linux
+- **~12 GB of RAM** for Docker, and **15 GB** (CPU image) or **25 GB** (GPU image) of free disk
+- An **OpenAI or OpenRouter API key**
+
+**1. Pick your image.** The GPU images need an NVIDIA graphics card. The driver version is shown at the top of the output of `nvidia-smi` ("Driver Version").
+
+| Your computer | Image |
+|---------------|-------|
+| Mac (Apple Silicon or Intel), or any computer without an NVIDIA GPU | `mmvlab/agentic_j:0.4.0-cpu` |
+| NVIDIA GPU, driver 570 or newer | `mmvlab/agentic_j:0.4.0-cu128` |
+| NVIDIA GPU, driver 560 to 569 | `mmvlab/agentic_j:0.4.0-cu126` |
+
+**2. Create a folder for your images and start Agentic-J**, as described for your system below. Copy the commands as they are; only the image name changes for a GPU.
+
+<details>
+<summary><b>macOS</b> (Apple Silicon and Intel)</summary>
+
+1. Install and open [Docker Desktop](https://www.docker.com/products/docker-desktop/). In *Settings → Resources*, give it at least **12 GB of memory**, then *Apply & restart*.
+2. Open the *Terminal* app and run:
+
+   ```bash
+   mkdir -p ~/AgenticJ
+   docker run -d --name agentic-j -p 127.0.0.1:6080:6080 --shm-size 2g \
+     -v agentic-j-home:/home/imagentj \
+     -v agentic-j-kb:/app/qdrant_data \
+     -v ~/AgenticJ:/data -v ~/AgenticJ:/app/data \
+     mmvlab/agentic_j:0.4.0-cpu
+   ```
+
+   The first start downloads about 6 GB. On Apple Silicon, Docker picks the arm64 build of the image by itself. There is no GPU image for Macs.
+
+Your folder is `AgenticJ` in your home folder (in Finder: *Go → Home*).
+
+</details>
+
+<details>
+<summary><b>Windows</b> (10 and 11)</summary>
+
+1. Install and open [Docker Desktop](https://www.docker.com/products/docker-desktop/) and keep its default, the WSL 2 backend. Docker then gets half of the PC's memory; on a PC with 16 GB or less, raise it to at least 12 GB with a file `%UserProfile%\.wslconfig` containing
+
+   ```ini
+   [wsl2]
+   memory=12GB
+   ```
+
+   and restart Docker Desktop.
+2. Open *PowerShell* and run:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME\AgenticJ" | Out-Null
+   docker run -d --name agentic-j -p 127.0.0.1:6080:6080 --shm-size 2g `
+     -v agentic-j-home:/home/imagentj `
+     -v agentic-j-kb:/app/qdrant_data `
+     -v "$HOME\AgenticJ:/data" -v "$HOME\AgenticJ:/app/data" `
+     mmvlab/agentic_j:0.4.0-cpu
+   ```
+
+   **With an NVIDIA GPU:** install the current NVIDIA driver for Windows (nothing else, no CUDA), add `--gpus all` after `--shm-size 2g`, and use the `cu128` or `cu126` image from the table.
+
+Your folder is `C:\Users\<your name>\AgenticJ`.
+
+</details>
+
+<details>
+<summary><b>Linux</b> (desktop or server)</summary>
+
+1. Install [Docker Engine](https://docs.docker.com/engine/install/) and let your user run it: `sudo usermod -aG docker $USER`, then log out and in again.
+2. Create the folder **before** the first start and make it writable for Agentic-J. It runs as user id 1000 inside the container; unless that is your own user id (`id -u`), it cannot write to your folder otherwise:
+
+   ```bash
+   mkdir -p ~/AgenticJ && chmod a+rwx ~/AgenticJ
+   ```
+
+   Files Agentic-J writes there belong to user id 1000 (on some machines shown with another user's name), and are writable for you as well.
+3. Start it:
+
+   ```bash
+   docker run -d --name agentic-j -p 127.0.0.1:6080:6080 --shm-size 2g \
+     -v agentic-j-home:/home/imagentj \
+     -v agentic-j-kb:/app/qdrant_data \
+     -v ~/AgenticJ:/data -v ~/AgenticJ:/app/data \
+     mmvlab/agentic_j:0.4.0-cpu
+   ```
+
+**With an NVIDIA GPU:** the host needs the NVIDIA driver and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html), no CUDA. Add `--gpus all` after `--shm-size 2g` (or `--gpus device=0` for one GPU of a shared machine) and use the `cu128` or `cu126` image. Check that the GPU is seen:
+
+```bash
+docker exec agentic-j /opt/conda/envs/cellpose/bin/python -c "import torch; print(torch.cuda.is_available())"   # True
+```
+
+**On a remote server**, keep the port bound to `127.0.0.1` as above and open it through SSH from your own computer: `ssh -L 6080:localhost:6080 you@server`, then use the address below on your computer. If another Agentic-J already uses port 6080 on the server, use e.g. `-p 127.0.0.1:6081:6080` (and `6081` in the SSH command and the address).
+
+</details>
+
+**3. Open <http://localhost:6080/vnc.html?autoconnect=true&resize=scale>** in your browser (click *Connect* if a button shows). The first time, a setup window asks for your API key; it is stored with Agentic-J and not asked again. Then Fiji and the Agentic-J chat window appear. The first start takes a minute or two.
+
+**4. Work with your images.** Put them into your `AgenticJ` folder. Inside Agentic-J the folder is `/data`: tell the assistant e.g. *"segment the nuclei in /data/experiment1/image01.tif"*. Results, scripts and reports are saved to `AgenticJ/projects/<project name>/`, the chat history to `AgenticJ/chats/`.
+
+<details>
+<summary><b>Stop, start again, update, remove</b></summary>
+
+| To | Run |
+|----|-----|
+| stop Agentic-J | `docker stop agentic-j` |
+| start it again (same settings, key and chats) | `docker start agentic-j` |
+| see what it is doing | `docker logs -f agentic-j` |
+| update to a new image | `docker pull mmvlab/agentic_j:0.4.0-cpu`, then `docker rm -f agentic-j`, then the same `docker run` command as the first time |
+| remove it completely | `docker rm -f agentic-j`, `docker volume rm agentic-j-home agentic-j-kb`, `docker rmi mmvlab/agentic_j:0.4.0-cpu` |
+
+Use your image name in place of `0.4.0-cpu`. Updating keeps your API key and the knowledge base (they are in the two `agentic-j-…` volumes) and of course your folder. Fiji plugins that the assistant installed during a session are not kept by an update.
+
+</details>
+
+<details>
+<summary><b>Troubleshooting</b></summary>
+
+- **The browser cannot connect.** Check that it is running: `docker ps -a --filter name=agentic-j`. If its status is *Exited*, `docker logs agentic-j` says why.
+- **"Agentic-J cannot write to its data folder"** in the log (Linux): run `chmod a+rwx ~/AgenticJ` (the message shows the exact command), then `docker start agentic-j`. If the folder belongs to root, Docker created it because it did not exist yet; the message shows how to fix that too.
+- **"port is already allocated"**: something else uses port 6080. Remove the container (`docker rm -f agentic-j`) and start it with `-p 127.0.0.1:6081:6080`, then open `localhost:6081`.
+- **"The container name "/agentic-j" is already in use"**: it exists already; use `docker start agentic-j`, or remove it first to start it with other options.
+- **It closes or restarts during a large analysis**: Docker has too little memory; give it more (macOS: Docker Desktop settings; Windows: `.wslconfig` above).
+- **The assistant does not find an image**: refer to it with its path under `/data`, and check that it is in your `AgenticJ` folder (not a subfolder you did not name).
+
+</details>
+
+<details>
+<summary><b>What the options of the command mean</b></summary>
+
+| Option | Meaning |
+|--------|---------|
+| `-d --name agentic-j` | run in the background, under the name `agentic-j` |
+| `-p 127.0.0.1:6080:6080` | make the virtual desktop reachable at port 6080, from this computer only (it has no password) |
+| `--shm-size 2g` | shared memory for Fiji and the deep-learning tools |
+| `-v agentic-j-home:/home/imagentj` | keeps your API key, settings and downloaded models across restarts and updates |
+| `-v agentic-j-kb:/app/qdrant_data` | the knowledge base the assistant searches; filled from the image at the first start |
+| `-v ~/AgenticJ:/data -v ~/AgenticJ:/app/data` | your folder: images are read from `/data`, results written to `/app/data` |
+| `--gpus all` | hand the NVIDIA GPUs to Agentic-J (GPU images only) |
+
+Agentic-J takes half of the memory it can see for Fiji. To limit it on a shared machine, add e.g. `--memory 16g`.
+
+</details>
+
+## Quick start from the source repository (Docker Compose)
+
+For development, or to change the configuration and code of a running installation. Users who just want to run Agentic-J do not need this; see above.
 
 Prerequisites:
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine + Compose on Linux)
-- [Git](https://git-scm.com/downloads) **and** [Git LFS](https://git-lfs.com/) — the RAG vector database (`qdrant_data/**/storage.sqlite`) is stored via Git LFS, so a plain clone without LFS will give you stub files that won't work.
+- [Git](https://git-scm.com/downloads) **and** [Git LFS](https://git-lfs.com/) — the RAG vector database (`qdrant_data/**/storage.sqlite`) is stored via Git LFS, so a plain clone without LFS will give you stub files. The uv images (`Dockerfile.uv`, the Docker Hub images) carry the database and replace such stubs at start; the conda image built by `docker compose up` needs the real files.
 - ~12 GB RAM and ~30 GB free disk
 - An OpenAI **or** OpenRouter API key
 

@@ -47,6 +47,48 @@ _seed_volume "fiji_jars"    "$FIJI_HOME/jars.seed"    "$FIJI_HOME/jars"    "$FIJ
 _seed_volume "fiji_plugins" "$FIJI_HOME/plugins.seed" "$FIJI_HOME/plugins" "$FIJI_HOME/plugins/.seeded"
 _seed_volume "imagentj_home" "/home/imagentj.seed" "/home/imagentj" "/home/imagentj/.seeded"
 
+# ── Check the data folder ────────────────────────────────────────────────────
+# /app/data is where Agentic-J writes everything (projects, chats, logs), usually
+# a folder of the host's bind-mounted here. The container runs as imagentj
+# (uid 1000). Docker Desktop (macOS, Windows) maps file ownership, and on Linux
+# the first desktop user is usually uid 1000 too, so this just works there. A
+# Linux user with another uid (a multi-user server, rootless Docker/Podman)
+# gets a folder this user cannot write to; without this check the next mkdir
+# ends the container with one bare "Permission denied". Probe for real (create
+# and delete a file): the permission bits do not tell the whole story (ACLs,
+# read-only mounts, user namespaces).
+_DATA_DIR=/app/data
+if [ -d "$_DATA_DIR" ] && ! ( : > "$_DATA_DIR/.agentic-j-write-test" && rm -f "$_DATA_DIR/.agentic-j-write-test" ) 2>/dev/null; then
+    _data_uid="$(stat -c %u "$_DATA_DIR")"
+    {
+        echo "=============================================================================="
+        echo "Agentic-J cannot write to its data folder (mounted at $_DATA_DIR)."
+        echo ""
+        echo "Agentic-J runs as user id $(id -u) inside the container, and the folder you"
+        echo "mounted belongs to user id $_data_uid on your computer, without write access"
+        echo "for others. Run this on your computer (your own data folder in place of"
+        echo "~/AgenticJ), then start Agentic-J again (docker start agentic-j):"
+        echo ""
+        if [ "$_data_uid" = 0 ]; then
+            echo "    sudo chown \"\$USER\" ~/AgenticJ && chmod a+rwx ~/AgenticJ"
+            echo ""
+            echo "(The folder belongs to root: Docker created it because it did not exist"
+            echo "yet when the container started. Create the folder first next time.)"
+        else
+            echo "    chmod a+rwx ~/AgenticJ"
+        fi
+        echo "=============================================================================="
+    } >&2
+    exit 1
+fi
+# Writable but owned by another user id (the chmod above): let everything
+# Agentic-J creates there be writable for that user as well, or the project
+# folders it makes (755, uid 1000) could not be changed or deleted on the host.
+if [ -d "$_DATA_DIR" ] && [ "$(stat -c %u "$_DATA_DIR")" != "$(id -u)" ]; then
+    umask 0000
+    echo "[entrypoint] $_DATA_DIR belongs to user id $(stat -c %u "$_DATA_DIR"), not $(id -u): new files there are made writable for everyone (umask 0000)"
+fi
+
 # ── Link user-provided fine-tuned Cellpose models into ~/.cellpose/models ────
 # data/fine-tuned-models is the host-writable bind mount (./data/fine-tuned-models on
 # the host) — the user drops a model file there and it becomes usable two ways:
